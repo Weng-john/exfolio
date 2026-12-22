@@ -26,6 +26,7 @@ import {
   type Reading,
 } from '@core/index';
 import { Badge, Card, Empty, Figure, PageHeader } from '../components/ui';
+import { useContractQuotes } from '../contractQuotes';
 import { fmtMoney, fmtPct, fmtX, signClass } from '../format';
 import { loadDemo, replaceAll, useData, useStore } from '../store';
 import { usePortfolio } from '../usePortfolio';
@@ -94,7 +95,17 @@ export default function OverviewPage() {
   const { valuation: v, ledger } = usePortfolio();
   const base = v.baseCurrency;
   const alerts = portfolioAlerts(data, v);
-  const notifications = buildNotifications(data, { ledger, valuation: v }, today());
+  // Contract prices are only needed when a price reminder has been set.
+  const rollRules = getSettings(data).alerts.rollRules ?? {};
+  const contracts = useContractQuotes(
+    Object.values(rollRules).some((rule) => rule.maxAnnualCost !== undefined),
+  );
+  const notifications = buildNotifications(
+    data,
+    { ledger, valuation: v },
+    today(),
+    contracts.books,
+  );
   const history = leverageHistory(data.snapshots);
   const indexName = (id: string) =>
     id === UNCLASSIFIED_INDEX ? '未分類' : (data.indices.find((i) => i.id === id)?.name ?? id);

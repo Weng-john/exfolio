@@ -39,11 +39,14 @@ export default function AlertsTab() {
       ...s,
       id: 'default',
       baseCurrency: base.trim().toUpperCase(),
+      // Spread first: thresholds set elsewhere, such as the roll reminders,
+      // must survive saving this form. An emptied field becomes `undefined`.
       alerts: {
+        ...s.alerts,
         staleQuoteMinutes: st,
-        ...(g !== undefined && { grossLeverage: g }),
-        ...(d !== undefined && { debtToNav: d }),
-        ...(m !== undefined && { maintenanceRatio: m }),
+        grossLeverage: g,
+        debtToNav: d,
+        maintenanceRatio: m,
       },
     };
     upsertRow('settings', next);

@@ -3,6 +3,8 @@ import { portfolioAlerts, type AlertLevel } from './alerts';
 import { daysBetween } from './dates';
 import { collateralStatus, dueDateOf, loanStatus } from './loans';
 import { futuresPositions, marginByAccount } from './futures';
+import { rollSeriesOf } from './rollSeries';
+import { rollTodos, type ContractBooks, type RollTodo } from './rollTodo';
 import { getSettings, type AppData, type ISODate } from './types';
 import { type Portfolio } from './valuation';
 
@@ -50,10 +52,59 @@ function overdueLoanPayment(data: AppData, loanId: string, today: ISODate): ISOD
   return pastDue[repayments];
 }
 
-function addFuturesExpiry(out: Sink, data: AppData, portfolio: Portfolio, today: ISODate) {
+/** Reminder for a position in a series whose contract months and calendar are known. */
+function addRoll(out: Sink, { position: p, reason, left, spread }: RollTodo) {
+  // An undated contract has no expiry to remind about; the futures page says so.
+  if (!reason || reason === 'undated' || !left) return;
+  const cost =
+    spread?.annualCost === undefined
+      ? ''
+      : `轉倉年化成本約 ${(spread.annualCost * 100).toFixed(1)}%。`;
+  if (reason === 'expired') {
+    add(out, {
+      id: `futures-expired-${p.key}`,
+      level: 'bad',
+      category: 'futures-expiry',
+      title: `${p.symbol} 已經到期仍有未平倉部位`,
+      detail: `部位 ${p.contracts} 口，請確認結算或補記轉倉。`,
+      dueDate: p.expiry,
+    });
+  } else if (reason === 'price') {
+    add(out, {
+      id: `futures-roll-price-${p.key}`,
+      level: 'info',
+      category: 'futures-expiry',
+      title: `${p.symbol} 的轉倉價差已達到你設定的門檻`,
+      detail: `${cost}距離到期 ${left.count} ${left.unit}；提醒只供決策，不會送出訂單。`,
+      dueDate: p.expiry,
+    });
+  } else {
+    const remaining = left.count === 0 ? '今天是最後交易日' : `剩 ${left.count} ${left.unit}`;
+    add(out, {
+      id: `futures-roll-${p.key}`,
+      level: reason === 'urgent' ? 'bad' : 'warn',
+      category: 'futures-expiry',
+      title: `${p.symbol} 接近到期，請評估轉倉`,
+      detail: `${remaining}${left.certain ? '' : '（未計入尚未公布的休市日）'}。${cost}提醒只供決策，不會送出訂單。`,
+      dueDate: p.expiry,
+    });
+  }
+}
+
+function addFuturesExpiry(
+  out: Sink,
+  data: AppData,
+  portfolio: Portfolio,
+  today: ISODate,
+  books?: ContractBooks,
+) {
   const rollNoticeDays = getSettings(data).alerts.rollNoticeDays ?? DEFAULT_ROLL_NOTICE_DAYS;
-  for (const p of futuresPositions(data, portfolio, today)) {
+  const positions = futuresPositions(data, portfolio, today);
+  for (const todo of rollTodos(data, positions, today, books)) addRoll(out, todo);
+  // Other futures have no known trading calendar: remind by calendar days.
+  for (const p of positions) {
     if (p.expiry === undefined || p.daysToExpiry === undefined) continue;
+    if (p.type === 'future' && rollSeriesOf(p.seriesId)) continue;
     if (p.daysToExpiry < 0) {
       add(out, {
         id: `futures-expired-${p.key}`,
@@ -182,9 +233,11 @@ export function buildNotifications(
   data: AppData,
   portfolio: Portfolio,
   today: ISODate,
+  /** Tradable prices of the contract months, for roll reminders by price. */
+  books?: ContractBooks,
 ): Notification[] {
   const out: Sink = new Map();
-  addFuturesExpiry(out, data, portfolio, today);
+  addFuturesExpiry(out, data, portfolio, today, books);
   addFuturesMargin(out, data, portfolio);
   addLoanNotices(out, data, portfolio, today);
   addAllocationDrift(out, data, portfolio);

@@ -3,20 +3,26 @@ import {
   buildNotifications,
   futuresPositions,
   marginByAccount,
+  rollTodos,
   seriesHistory,
   today as currentDay,
   type FuturesPosition,
+  type RollTodo,
 } from '@core/index';
 import { PageHeader, Stat } from '../components/ui';
+import { useContractQuotes } from '../contractQuotes';
 import { fmtMoney, fmtPct } from '../format';
 import { useData } from '../store';
 import { usePortfolio } from '../usePortfolio';
 import { ContractMonths } from './futures/ContractMonths';
+import { createContract } from './futures/createContract';
 import { MarginTable } from './futures/MarginTable';
 import { PositionsTable } from './futures/PositionsTable';
 import { futuresNotifications, RollModes } from './futures/RollModes';
 import { RolloverHistory } from './futures/RolloverHistory';
 import { RolloverPlanner } from './futures/RolloverPlanner';
+import { RollTodos } from './futures/RollTodos';
+import { SpreadMonitor } from './futures/SpreadMonitor';
 import { groupBySeries } from './futures/shared';
 import './futures/futures.css';
 
@@ -24,19 +30,26 @@ export default function FuturesPage() {
   const data = useData();
   const portfolio = usePortfolio();
   const day = currentDay();
+  const quotes = useContractQuotes();
   const { nav, baseCurrency: base } = portfolio.valuation;
 
   const positions = useMemo(() => futuresPositions(data, portfolio, day), [data, portfolio, day]);
   const margins = useMemo(() => marginByAccount(data, portfolio), [data, portfolio]);
   const notifications = useMemo(
-    () => buildNotifications(data, portfolio, day),
-    [data, portfolio, day],
+    () => buildNotifications(data, portfolio, day, quotes.books),
+    [data, portfolio, day, quotes.books],
+  );
+  const todos = useMemo(
+    () => rollTodos(data, positions, day, quotes.books),
+    [data, positions, day, quotes.books],
   );
   const series = useMemo(() => groupBySeries(data.instruments), [data.instruments]);
 
   const [selectedKey, setSelectedKey] = useState<string>();
   // Bumped on every pick so the planner starts fresh, even if the same row is clicked again.
   const [pickCount, setPickCount] = useState(0);
+  // Contract a to-do asked to roll into; a plain pick leaves the choice open.
+  const [targetId, setTargetId] = useState<string>();
   const [error, setError] = useState<string>();
 
   const selected = positions.find((p) => p.key === selectedKey) ?? positions[0];
@@ -46,8 +59,17 @@ export default function FuturesPage() {
 
   const choosePosition = (position: FuturesPosition) => {
     setSelectedKey(position.key);
+    setTargetId(undefined);
     setPickCount((n) => n + 1);
     setError(undefined);
+  };
+
+  const planTodo = (todo: RollTodo) => {
+    if (!todo.target) return;
+    const id = createContract(todo.target);
+    choosePosition(todo.position);
+    setTargetId(id);
+    requestAnimationFrame(() => document.getElementById('roll-planner')?.scrollIntoView());
   };
 
   const totalGross = positions.reduce((sum, p) => sum + Math.abs(p.notionalBase), 0);
@@ -100,6 +122,8 @@ export default function FuturesPage() {
 
       {error && <div className="notice futures-error">{error}</div>}
 
+      <RollTodos todos={todos} accounts={data.accounts} onPlan={planTodo} />
+      <SpreadMonitor data={data} positions={positions} quotes={quotes} day={day} />
       <PositionsTable
         positions={positions}
         accounts={data.accounts}
@@ -109,16 +133,20 @@ export default function FuturesPage() {
         onSelect={choosePosition}
       />
       <MarginTable margins={margins} />
-      <RolloverPlanner
-        key={pickCount}
-        data={data}
-        day={day}
-        positions={positions}
-        selected={selected}
-        targetContracts={targetContracts}
-        onSelect={choosePosition}
-        onError={setError}
-      />
+      <div id="roll-planner">
+        <RolloverPlanner
+          key={pickCount}
+          initialTargetId={targetId}
+          todo={todos.find((t) => t.position.key === selected?.key)}
+          data={data}
+          day={day}
+          positions={positions}
+          selected={selected}
+          targetContracts={targetContracts}
+          onSelect={choosePosition}
+          onError={setError}
+        />
+      </div>
       <ContractMonths
         series={series}
         heldSeries={new Set(positions.map((p) => p.seriesId))}

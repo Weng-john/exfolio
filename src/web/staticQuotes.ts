@@ -1,4 +1,9 @@
-import type { QuoteRequestItem, QuoteResult } from '@core/api';
+import {
+  isDeliverySymbol,
+  parseBookTicker,
+  type QuoteRequestItem,
+  type QuoteResult,
+} from '@core/api';
 import type { QuoteSource } from '@core/types';
 
 // Quotes for a site with no backend. The published site carries a snapshot
@@ -19,8 +24,12 @@ export function snapshotGeneratedAt(): string | undefined {
   return snapshotAt;
 }
 
-/** A quote worth showing: a finite positive price with a time attached. */
+/**
+ * A quote worth showing: a finite positive price with a time attached. A far
+ * contract month may not have traded yet and still have a bid and an ask.
+ */
 function usable(q: QuoteResult): boolean {
+  if (!q.error && q.price === undefined && q.book) return true;
   return (
     !q.error &&
     typeof q.price === 'number' &&
@@ -50,13 +59,21 @@ const BINANCE_URL: Partial<Record<QuoteSource, string>> = {
   binance_futures: 'https://fapi.binance.com/fapi/v1/ticker/price?symbol=',
 };
 
+const BOOK_TICKER_URL = 'https://fapi.binance.com/fapi/v1/ticker/bookTicker?symbol=';
+
 async function binance(source: QuoteSource, symbol: string): Promise<QuoteResult> {
   const item = { source, symbol };
   try {
     const res = await fetch(`${BINANCE_URL[source]}${encodeURIComponent(symbol)}`);
     const price = Number((await res.json())?.price);
     if (!Number.isFinite(price) || !(price > 0)) throw new Error('沒有價格');
-    return { ...item, price, asOf: new Date().toISOString(), status: 'realtime' };
+    const live = { ...item, price, asOf: new Date().toISOString(), status: 'realtime' as const };
+    if (source !== 'binance_futures' || !isDeliverySymbol(symbol)) return live;
+    // Without its book the price is still worth having.
+    const book = await fetch(`${BOOK_TICKER_URL}${encodeURIComponent(symbol)}`)
+      .then(async (answer) => parseBookTicker(await answer.json()))
+      .catch(() => undefined);
+    return book ? { ...live, book: { ...book, last: price } } : live;
   } catch (err) {
     return { ...item, error: err instanceof Error ? err.message : String(err) };
   }

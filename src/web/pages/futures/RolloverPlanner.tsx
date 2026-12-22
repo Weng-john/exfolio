@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   bookRollover,
   planRollover,
@@ -6,9 +6,10 @@ import {
   type FuturesPosition,
   type Instrument,
   type RolloverPlan,
+  type RollTodo,
 } from '@core/index';
 import { Card, Field } from '../../components/ui';
-import { fmtMoney, fmtNum, signClass } from '../../format';
+import { fmtMoney, fmtNum } from '../../format';
 import { upsertRow } from '../../store';
 import { instrumentLabel, optionalNumber } from './shared';
 
@@ -19,6 +20,10 @@ interface Props {
   selected?: FuturesPosition;
   /** Other contract months of the selected position's series. */
   targetContracts: Instrument[];
+  /** Target already chosen for the user, planned as soon as the card opens. */
+  initialTargetId?: string;
+  /** The selected position's roll, for its tradable prices. */
+  todo?: RollTodo;
   onSelect: (position: FuturesPosition) => void;
   /** Report a failure to the page, or clear it with `undefined`. */
   onError: (message: string | undefined) => void;
@@ -37,17 +42,29 @@ export function RolloverPlanner({
   positions,
   selected,
   targetContracts,
+  initialTargetId,
+  todo,
   onSelect,
   onError,
 }: Props) {
-  const [targetId, setTargetId] = useState('');
+  const [targetId, setTargetId] = useState(initialTargetId ?? '');
   const [plan, setPlan] = useState<RolloverPlan>();
+  /** What the planned prices are, in words. */
+  const [basis, setBasis] = useState('');
   const [actualClose, setActualClose] = useState('');
   const [actualOpen, setActualOpen] = useState('');
 
   const makePlan = () => {
     if (!selected || !targetId) return;
     const prices = Object.fromEntries(data.prices.map((p) => [p.id, p.price]));
+    // Plan at prices that can be traded, not at last trades, when they are known.
+    const spread = todo?.targetInstrumentId === targetId ? todo.spread : undefined;
+    const tradable = spread?.closePrice !== undefined && spread.openPrice !== undefined;
+    if (tradable) {
+      prices[selected.instrumentId] = spread.closePrice!;
+      prices[targetId] = spread.openPrice!;
+    }
+    setBasis(tradable ? '買賣價（實際可成交的一側）' : '最近成交價');
     try {
       setPlan(planRollover(data, selected, targetId, prices));
       setActualClose('');
@@ -57,6 +74,12 @@ export function RolloverPlanner({
       onError(messageOf(err));
     }
   };
+
+  // The card is remounted for every pick, so this runs once per to-do opened.
+  useEffect(() => {
+    if (initialTargetId) makePlan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const confirmRoll = () => {
     if (!plan) return;
@@ -123,16 +146,17 @@ export function RolloverPlanner({
       </div>
       {plan && (
         <div className="roll-plan">
+          <p className="muted roll-basis">
+            以{basis}試算：平倉 {fmtNum(plan.fromPrice)}、開倉 {fmtNum(plan.toPrice)}
+          </p>
           <div className="roll-plan-grid">
             <div>
-              <span className="field-label">Calendar spread</span>
+              <span className="field-label">遠月 − 近月</span>
               <strong>{fmtNum(plan.spread)}</strong>
             </div>
             <div>
-              <span className="field-label">Spread cost</span>
-              <strong className={signClass(plan.spreadCost)}>
-                {fmtMoney(plan.spreadCost, plan.currency)}
-              </strong>
+              <span className="field-label">{plan.spreadCost < 0 ? '價差可收' : '價差要付'}</span>
+              <strong>{fmtMoney(Math.abs(plan.spreadCost), plan.currency)}</strong>
             </div>
             <div>
               <span className="field-label">Estimated fees / tax</span>

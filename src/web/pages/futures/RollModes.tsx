@@ -16,7 +16,7 @@ export function RollModes({ notifications }: { notifications: Notification[] }) 
       <div className="roll-modes">
         <div>
           <Badge tone="ok">A · 提醒</Badge>
-          <p>到期前提醒，由使用者自行在券商交易。</p>
+          <p>依到期日與轉倉價差提醒，由使用者自行在券商交易。</p>
         </div>
         <div>
           <Badge tone="ok">B · 半自動</Badge>
