@@ -86,3 +86,87 @@
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
 }
+
+.futures-intro {
+  margin: 0 0 12px;
+}
+
+.roll-todos {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.roll-todos li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.roll-todos li:first-child {
+  padding-top: 0;
+}
+
+.roll-todos li:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.roll-todo-main {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.roll-todo-main p {
+  margin: 0;
+}
+
+.roll-todo-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.roll-todo-main .roll-todo-title + p {
+  margin-top: 6px;
+}
+
+.roll-basis {
+  margin: 0 0 12px;
+}
+
+.contract-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.contract-add label {
+  flex: 1 1 260px;
+  max-width: 460px;
+}
+
+.contract-add select {
+  width: 100%;
+}
+
+.contract-fix {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: var(--fs-xs);
+}
+
+.accordion-body > .table-wrap + button,
+.accordion-body > .futures-error + button {
+  margin: 14px 0;
+}

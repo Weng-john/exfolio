@@ -1,9 +1,12 @@
-import type {
-  HistoryPointResult,
-  HistoryResult,
-  QuoteRequestItem,
-  QuoteResult,
+import {
+  isDeliverySymbol,
+  parseBookTicker,
+  type HistoryPointResult,
+  type HistoryResult,
+  type QuoteRequestItem,
+  type QuoteResult,
 } from '../src/core/api';
+import { listedContracts, ROLL_SERIES } from '../src/core/rollSeries';
 
 // Free public sources, fetched server-side because none of them allows
 // cross-origin browser calls reliably. Both are unofficial for this use:
@@ -48,6 +51,13 @@ async function binance(symbol: string): Promise<Partial<QuoteResult>> {
 
 /** Binance USDⓈ-M perpetuals, including TradFi contracts such as SPYUSDT. */
 async function binanceFutures(symbol: string): Promise<Partial<QuoteResult>> {
+  const book = isDeliverySymbol(symbol)
+    ? parseBookTicker(
+        await getJson(
+          `https://fapi.binance.com/fapi/v1/ticker/bookTicker?symbol=${encodeURIComponent(symbol)}`,
+        ),
+      )
+    : undefined;
   const url = `https://fapi.binance.com/fapi/v1/ticker/price?symbol=${encodeURIComponent(symbol)}`;
   const body = await getJson(url);
   const price = Number(body?.price);
@@ -56,6 +66,7 @@ async function binanceFutures(symbol: string): Promise<Partial<QuoteResult>> {
     price,
     asOf: new Date(Number(body?.time) || Date.now()).toISOString(),
     status: 'realtime',
+    ...(book && { book: { ...book, last: price } }),
   };
 }
 
@@ -107,6 +118,8 @@ function taifexList(cid: string, marketType: string): Promise<TaifexRow[]> {
 }
 
 export interface TaifexRow {
+  CBestBidPrice?: string;
+  CBestAskPrice?: string;
   SymbolID?: string;
   CLastPrice?: string;
   CDate?: string;
@@ -134,22 +147,114 @@ export function pickTaifexQuote(
         ? String(q.SymbolID).replace(/-[FM]$/, '') === contract
         : monthly.test(q.SymbolID ?? ''),
     );
-    const price = Number(row?.CLastPrice);
-    const d = row?.CDate ?? '';
-    if (!row || !Number.isFinite(price) || !(price > 0) || !/^\d{8}$/.test(d)) continue;
-    const t = String(row.CTime ?? '').padStart(6, '0');
-    let at = new Date(
-      `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}T${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}+08:00`,
-    ).getTime();
-    // After-hours trades past midnight still carry the previous calendar date.
-    if (session === '1' && Number(t.slice(0, 2)) < 15) at += 86_400_000;
-    if (!best || at > best.at) best = { price, at };
+    const trade = row && lastTrade(row, session === '1');
+    if (trade && (!best || trade.at > best.at)) best = trade;
   }
   return best;
 }
 
+/** A row's last trade, if it has one. */
+function lastTrade(row: TaifexRow, night: boolean): { price: number; at: number } | undefined {
+  const price = Number(row.CLastPrice);
+  const d = row.CDate ?? '';
+  if (!Number.isFinite(price) || !(price > 0) || !/^\d{8}$/.test(d)) return undefined;
+  const t = String(row.CTime ?? '').padStart(6, '0');
+  let at = new Date(
+    `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}T${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}+08:00`,
+  ).getTime();
+  // After-hours trades past midnight still carry the previous calendar date.
+  if (night && Number(t.slice(0, 2)) < 15) at += 86_400_000;
+  return { price, at };
+}
+
+/**
+ * Quotes for the dated contracts of one product, from rows of both sessions.
+ * Bid, ask and `last` all come from one session, the same for every month:
+ * the one the nearest contract traded in most recently. Prices of two
+ * sessions side by side would look like a spread and not be one.
+ */
+export function pickContractBooks(
+  symbols: string[],
+  rows: TaifexRow[],
+  now: Date,
+): Map<string, Partial<QuoteResult>> {
+  const byId = new Map(rows.filter((r) => r.SymbolID).map((r) => [r.SymbolID!, r]));
+  const rowOf = (symbol: string, night: boolean) =>
+    byId.get(symbol.replace(/-[FM]$/, night ? '-M' : '-F'));
+  const tradeOf = (symbol: string, night: boolean) => {
+    const row = rowOf(symbol, night);
+    return row && lastTrade(row, night);
+  };
+  const near = symbols[0];
+  const night = (tradeOf(near, true)?.at ?? 0) > (tradeOf(near, false)?.at ?? 0);
+  const positive = (text?: string) => (Number(text) > 0 ? Number(text) : undefined);
+
+  const out = new Map<string, Partial<QuoteResult>>();
+  for (const symbol of symbols) {
+    const row = rowOf(symbol, night);
+    if (!row) continue;
+    const trades = [tradeOf(symbol, false), tradeOf(symbol, true)].filter((t) => t !== undefined);
+    const latest = trades.sort((a, b) => b.at - a.at)[0];
+    out.set(symbol, {
+      ...(latest && { price: latest.price, asOf: new Date(latest.at).toISOString() }),
+      currency: 'TWD',
+      status: 'delayed',
+      book: {
+        // The "best" fields include orders the exchange derives from its
+        // spread book, which can be traded against like any other.
+        bid: positive(row.CBestBidPrice),
+        ask: positive(row.CBestAskPrice),
+        last: tradeOf(symbol, night)?.price,
+        session: night ? 'night' : 'day',
+        at: now.toISOString(),
+      },
+    });
+  }
+  return out;
+}
+
+type ContractBooks = Map<string, Partial<QuoteResult>>;
+const contractBooks = new Map<string, { at: number; books: Promise<ContractBooks> }>();
+
+/** Every listed month of a product in one request, cached like the lists above. */
+function taifexContracts(product: string): Promise<ContractBooks> {
+  const hit = contractBooks.get(product);
+  if (hit && Date.now() - hit.at < TAIFEX_TTL_MS) return hit.books;
+  const load = async () => {
+    const now = new Date();
+    const today = new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
+    const series = ROLL_SERIES.find((s) => s.product === product && s.source === 'taifex');
+    if (!series) throw new Error('Unknown futures product');
+    const symbols = listedContracts(series, today).map((c) => c.quoteSymbol);
+    const res = await fetch('https://mis.taifex.com.tw/futures/api/getQuoteDetail', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (exfolio local quote proxy)',
+      },
+      body: JSON.stringify({
+        SymbolID: symbols.flatMap((s) => [s, s.replace(/-F$/, '-M')]),
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return pickContractBooks(symbols, (await res.json())?.RtData?.QuoteList ?? [], now);
+  };
+  // Share the queue with the lists: the site answers bursts with errors.
+  const books = taifexQueue.then(load, load);
+  taifexQueue = books.catch(() => undefined);
+  contractBooks.set(product, { at: Date.now(), books });
+  books.catch(() => contractBooks.delete(product));
+  return books;
+}
+
 async function taifex(symbol: string): Promise<Partial<QuoteResult>> {
   const cid = symbol.slice(0, 3);
+  if (symbol.includes('-') && ROLL_SERIES.some((s) => s.product === cid)) {
+    const quote = (await taifexContracts(cid)).get(symbol);
+    if (quote) return quote;
+    if (cid === 'SRF') throw new Error('No price in response');
+  }
   const best = pickTaifexQuote(symbol, {
     '0': await taifexList(cid, '0'),
     '1': await taifexList(cid, '1'),

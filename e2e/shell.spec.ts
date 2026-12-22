@@ -141,6 +141,8 @@ test.describe('positions columns', () => {
     await loadDemo(page);
     await open(page, '/accounts');
     const headers = page.getByRole('region', { name: /^持倉/ }).locator('thead th:visible');
+    // `count` does not wait, so the table has to be there first.
+    await expect(headers.first()).toBeVisible();
     const before = await headers.count();
     await page.getByRole('button', { name: '選擇顯示的欄位' }).click();
     await page.getByRole('checkbox', { name: '均價' }).uncheck();

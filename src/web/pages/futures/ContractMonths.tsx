@@ -1,7 +1,16 @@
-import type { Instrument } from '@core/index';
+import { useState } from 'react';
+import {
+  contractMismatch,
+  instrumentOfMonth,
+  listedContracts,
+  ROLL_SERIES,
+  rollSeriesOf,
+  type Instrument,
+} from '@core/index';
 import { Accordion } from '../../components/Primitives';
 import { Badge, Card, Empty } from '../../components/ui';
 import { upsertRow } from '../../store';
+import { createContract } from './createContract';
 import { addOneMonth, optionalNumber, type FuturesSeries } from './shared';
 
 type EditableField = 'expiry' | 'initialMargin' | 'maintenanceMargin';
@@ -28,9 +37,48 @@ const seriesName = (group: FuturesSeries) => {
     : group.seriesId;
 };
 
+/** Offers the exchange's own date and quote symbol when the instrument's differ. */
+function Correction({ instrument }: { instrument: Instrument }) {
+  const fix = contractMismatch(instrument);
+  if (!fix) return null;
+  const parts = [
+    fix.expiry && `到期日應為 ${fix.expiry}`,
+    fix.quoteSymbol && `報價代碼應為 ${fix.quoteSymbol}`,
+  ].filter(Boolean);
+  return (
+    <div className="contract-fix">
+      <span className="warn">依月份合約規則，{parts.join('、')}</span>
+      <button
+        onClick={() =>
+          upsertRow('instruments', {
+            ...instrument,
+            expiry: fix.expiry ?? instrument.expiry,
+            quoteSymbol: fix.quoteSymbol ?? instrument.quoteSymbol,
+          })
+        }
+      >
+        更正
+      </button>
+    </div>
+  );
+}
+
 export function ContractMonths({ series, heldSeries, instruments, day }: Props) {
+  /** Listed months the user has no instrument for yet. */
+  const missing = ROLL_SERIES.flatMap((s) => listedContracts(s, day)).filter(
+    (c) => !instrumentOfMonth(instruments, c),
+  );
+  const [picked, setPicked] = useState('');
+  const pickedContract = missing.find((c) => `${c.seriesId}|${c.month}` === picked) ?? missing[0];
+
   /** Clone the series' first contract as the month after its latest expiry. */
   const addNextContract = (group: FuturesSeries) => {
+    const known = rollSeriesOf(group.seriesId);
+    if (known) {
+      const next = missing.find((c) => c.seriesId === known.id);
+      if (next) createContract(next);
+      return;
+    }
     const template = group.instruments[0];
     if (!template) return;
     const latestExpiry = [...group.instruments].reverse().find((i) => i.expiry)?.expiry;
@@ -53,7 +101,14 @@ export function ContractMonths({ series, heldSeries, instruments, day }: Props) 
     <div className="contract-series" key={group.seriesId}>
       <div className="card-head">
         <h3>{seriesName(group)}</h3>
-        <button onClick={() => addNextContract(group)}>新增下個月份</button>
+        <button
+          onClick={() => addNextContract(group)}
+          disabled={
+            !!rollSeriesOf(group.seriesId) && !missing.some((c) => c.seriesId === group.seriesId)
+          }
+        >
+          新增下個月份
+        </button>
       </div>
       <div
         className="table-wrap"
@@ -106,6 +161,7 @@ export function ContractMonths({ series, heldSeries, instruments, day }: Props) 
                   {i.initialMargin === undefined || i.maintenanceMargin === undefined ? (
                     <Badge tone="warn">缺規格</Badge>
                   ) : null}
+                  <Correction instrument={i} />
                 </td>
               </tr>
             ))}
@@ -119,6 +175,30 @@ export function ContractMonths({ series, heldSeries, instruments, day }: Props) 
 
   return (
     <Card title="合約月份管理">
+      {missing.length > 0 && (
+        <div className="contract-add">
+          <label>
+            <span className="field-label">建立合約月份（自動帶入到期日與報價代碼）</span>
+            <select
+              value={pickedContract && `${pickedContract.seriesId}|${pickedContract.month}`}
+              onChange={(e) => setPicked(e.target.value)}
+            >
+              {ROLL_SERIES.map((s) => (
+                <optgroup key={s.id} label={s.name}>
+                  {missing
+                    .filter((c) => c.seriesId === s.id)
+                    .map((c) => (
+                      <option key={c.month} value={`${c.seriesId}|${c.month}`}>
+                        {s.symbol} {c.month} · {c.expiry} 到期{c.expiryCertain ? '' : '（待確認）'}
+                      </option>
+                    ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+          <button onClick={() => createContract(pickedContract)}>建立</button>
+        </div>
+      )}
       {!series.length ? (
         <Empty>尚未建立期貨系列。</Empty>
       ) : (

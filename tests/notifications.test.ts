@@ -7,9 +7,10 @@ function has(list: Notification[], id: string): boolean {
 }
 
 describe('notifications', () => {
-  it('uses the default seven-day expiry window and includes the boundary', () => {
+  it('reminds seven calendar days ahead for futures without a known trading calendar', () => {
     const data = fresh();
     const instrument = data.instruments.find((i) => i.id === 'fut_MTX')!;
+    instrument.seriesId = 'elsewhere';
     instrument.expiry = '2026-10-16';
     data.transactions.push(
       tx({
@@ -33,6 +34,32 @@ describe('notifications', () => {
         (n) => n.category === 'futures-expiry',
       ),
     ).toBe(false);
+  });
+
+  it('reminds five trading days ahead for TAIFEX futures, and warns at three', () => {
+    const data = fresh();
+    const instrument = data.instruments.find((i) => i.id === 'fut_MTX')!;
+    instrument.expiry = '2026-10-21';
+    data.transactions.push(
+      tx({
+        type: 'buy',
+        date: '2026-01-01',
+        accountId: 'kgi_fut',
+        instrumentId: instrument.id,
+        quantity: 1,
+        price: 20_000,
+      }),
+    );
+    setPrice(data, instrument.id, 20_000);
+    const level = (day: string) =>
+      buildNotifications(data, computePortfolio(data), day).find(
+        (n) => n.id === 'futures-roll-kgi_fut|fut_MTX|core',
+      )?.level;
+    expect(level('2026-10-13')).toBeUndefined();
+    expect(level('2026-10-14')).toBe('warn');
+    expect(level('2026-10-15')).toBe('warn');
+    expect(level('2026-10-16')).toBe('bad');
+    expect(level('2026-10-21')).toBe('bad');
   });
 
   it('flags an expired open contract and a margin shortfall', () => {

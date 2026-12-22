@@ -307,6 +307,15 @@ export interface AllocationTarget {
   note?: string;
 }
 
+/** When to be reminded to roll one futures series. */
+export interface RollRule {
+  /** Remind when rolling costs at most this yearly rate (0.03 = 3%); may be negative. */
+  maxAnnualCost?: number;
+  /** Trading days before expiry at which to remind, and then to warn. */
+  noticeDays?: number;
+  urgentDays?: number;
+}
+
 /** Alert thresholds only. Nothing here blocks a trade or caps leverage. */
 export interface AlertSettings {
   grossLeverage?: number;
@@ -315,6 +324,8 @@ export interface AlertSettings {
   staleQuoteMinutes: number;
   /** Days before a futures expiry to start reminding about the roll. */
   rollNoticeDays?: number;
+  /** Roll reminders by `seriesId`, for the series in `rollSeries.ts`. */
+  rollRules?: Record<ID, RollRule>;
   /** Days before a loan payment is due to start reminding. */
   loanDueNoticeDays?: number;
   /** Deviation from an allocation target (fraction of NAV) worth a reminder. */

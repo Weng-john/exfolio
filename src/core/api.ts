@@ -8,7 +8,34 @@ export interface QuoteRequestItem {
   symbol: string;
 }
 
+/** Best prices of one futures contract, all read from the same session. */
+export interface ContractBook {
+  bid?: number;
+  ask?: number;
+  /** Last trade in this session, which may be hours older than the bid and ask. */
+  last?: number;
+  session: 'day' | 'night' | 'continuous';
+  /** ISO time the book was read. */
+  at: string;
+}
+
+/** A Binance contract with a delivery date, such as BTCUSDT_270326. */
+export function isDeliverySymbol(symbol: string): boolean {
+  return /_\d{6}$/.test(symbol);
+}
+
+/** Reads a Binance `bookTicker` answer; `undefined` when it holds no prices. */
+export function parseBookTicker(body: unknown, now = new Date()): ContractBook | undefined {
+  const { bidPrice, askPrice } = (body ?? {}) as { bidPrice?: string; askPrice?: string };
+  const bid = Number(bidPrice) > 0 ? Number(bidPrice) : undefined;
+  const ask = Number(askPrice) > 0 ? Number(askPrice) : undefined;
+  if (bid === undefined && ask === undefined) return undefined;
+  return { bid, ask, session: 'continuous', at: now.toISOString() };
+}
+
 export interface QuoteResult extends QuoteRequestItem {
+  /** Only for a dated futures contract. */
+  book?: ContractBook;
   price?: number;
   currency?: Currency;
   /** ISO time of the quote as reported by the source. */
