@@ -4,7 +4,6 @@ import {
   futuresPositions,
   marginByAccount,
   rollTodos,
-  seriesHistory,
   today as currentDay,
   type FuturesPosition,
   type RollTodo,
@@ -21,6 +20,7 @@ import { PositionsTable } from './futures/PositionsTable';
 import { futuresNotifications, RollModes } from './futures/RollModes';
 import { RolloverHistory } from './futures/RolloverHistory';
 import { RolloverPlanner } from './futures/RolloverPlanner';
+import { RollMatches } from './futures/RollMatches';
 import { RollTodos } from './futures/RollTodos';
 import { SpreadMonitor } from './futures/SpreadMonitor';
 import { groupBySeries } from './futures/shared';
@@ -123,6 +123,7 @@ export default function FuturesPage() {
       {error && <div className="notice futures-error">{error}</div>}
 
       <RollTodos todos={todos} accounts={data.accounts} onPlan={planTodo} />
+      <RollMatches data={data} />
       <SpreadMonitor data={data} positions={positions} quotes={quotes} day={day} />
       <PositionsTable
         positions={positions}
@@ -153,7 +154,7 @@ export default function FuturesPage() {
         instruments={data.instruments}
         day={day}
       />
-      <RolloverHistory histories={series.map((s) => seriesHistory(data, s.seriesId))} />
+      <RolloverHistory data={data} />
       <RollModes notifications={futuresNotifications(notifications)} />
     </>
   );

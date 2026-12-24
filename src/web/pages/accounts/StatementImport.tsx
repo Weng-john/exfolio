@@ -28,6 +28,8 @@ import {
 import { Field, Modal } from '../../components/ui';
 import { isImageFile, recognizeImage, type OcrProgress } from '../../ocr';
 import { setTable, upsertRow, useData, useStore } from '../../store';
+import { ensureIndex } from '../futures/createContract';
+import { RollMatches } from '../futures/RollMatches';
 import FileStep from './statement/FileStep';
 import ImpactStep from './statement/ImpactStep';
 import MappingStep, { type WizardOptions } from './statement/MappingStep';
@@ -82,6 +84,8 @@ export default function StatementImport(props: { onClose: () => void }) {
   const [positionTransferToAccountId, setPositionTransferToAccountId] = useState('');
   const [loanId, setLoanId] = useState('');
   const [summary, setSummary] = useState('');
+  /** Transactions the import added, to look for rolls among them. */
+  const [importedIds, setImportedIds] = useState<ReadonlySet<string>>(new Set());
 
   // The preview URL of a screenshot is released when it is replaced or the wizard closes.
   const imageUrl = source?.image?.url;
@@ -183,14 +187,28 @@ export default function StatementImport(props: { onClose: () => void }) {
     () => (step >= 2 ? buildStatementTransactions(rows, mapping, fullOptions, data) : undefined),
     [rows, mapping, fullOptions, data, step],
   );
+  // Contracts and products the import will create count in its preview too.
+  const newInstruments = useMemo(
+    () =>
+      (build?.newInstruments ?? [])
+        .filter((n) => n.confirmed)
+        .map((n) => drafts[n.key] ?? n.instrument),
+    [build, drafts],
+  );
+  const dataAfter = useMemo(
+    () => ({ ...data, instruments: [...data.instruments, ...newInstruments] }),
+    [data, newInstruments],
+  );
   const deposits = useMemo(
-    () => (build && step >= 3 ? balancingDeposits(data, build.transactions, mode) : []),
-    [build, data, mode, step],
+    () => (build && step >= 3 ? balancingDeposits(dataAfter, build.transactions, mode) : []),
+    [build, dataAfter, mode, step],
   );
   const impact = useMemo(
     () =>
-      build && step >= 3 ? importImpact(data, [...deposits, ...build.transactions]) : undefined,
-    [build, deposits, data, step],
+      build && step >= 3
+        ? importImpact(dataAfter, [...deposits, ...build.transactions])
+        : undefined,
+    [build, deposits, dataAfter, step],
   );
 
   const mappingProblems = validateMapping(mapping);
@@ -202,9 +220,7 @@ export default function StatementImport(props: { onClose: () => void }) {
 
   const commit = () => {
     if (!build || !table) return;
-    const newInstruments = build.newInstruments
-      .filter((n) => n.confirmed)
-      .map((n) => drafts[n.key] ?? n.instrument);
+    newInstruments.forEach((i) => ensureIndex(i.indexId));
     if (newInstruments.length) setTable('instruments', [...data.instruments, ...newInstruments]);
     setTable('transactions', [...data.transactions, ...deposits, ...build.transactions]);
     if (saveProfile && profileName.trim()) {
@@ -215,6 +231,7 @@ export default function StatementImport(props: { onClose: () => void }) {
         }),
       );
     }
+    setImportedIds(new Set(build.transactions.map((t) => t.id)));
     setSummary(
       `已匯入 ${build.transactions.length} 筆交易` +
         (deposits.length ? `、${deposits.length} 筆開帳入金` : '') +
@@ -400,10 +417,21 @@ export default function StatementImport(props: { onClose: () => void }) {
       )}
 
       {step === 3 && impact && (
-        <ImpactStep data={data} impact={impact} mode={mode} deposits={deposits} onMode={setMode} />
+        <ImpactStep
+          data={dataAfter}
+          impact={impact}
+          mode={mode}
+          deposits={deposits}
+          onMode={setMode}
+        />
       )}
 
-      {step === 4 && <div className="notice">{summary}</div>}
+      {step === 4 && (
+        <>
+          <div className="notice">{summary}</div>
+          <RollMatches data={data} among={importedIds} />
+        </>
+      )}
     </Modal>
   );
 }

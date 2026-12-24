@@ -40,14 +40,20 @@ export interface RollTodo {
   target?: ContractMonth;
   targetInstrumentId?: ID;
   spread?: RollSpread;
-  /** When the prices behind `spread` were read. */
+  /** The month held, when its expiry is that month's own. */
+  near?: ContractMonth;
+  /** When the older of the two prices behind `spread` was read. */
   pricedAt?: string;
 }
 
 const ORDER: Record<RollReason, number> = { expired: 0, urgent: 1, soon: 2, price: 3, undated: 4 };
 
 /** Whether a book is recent enough to act on, by the user's own staleness limit. */
-export function bookIsFresh(book: ContractBook, now: number, staleMinutes: number): boolean {
+export function bookIsFresh(
+  book: Pick<ContractBook, 'at'>,
+  now: number,
+  staleMinutes: number,
+): boolean {
   return now - Date.parse(book.at) <= staleMinutes * 60_000;
 }
 
@@ -119,7 +125,8 @@ export function rollTodos(
       target,
       targetInstrumentId: target && instrumentOfMonth(data.instruments, target)?.id,
       spread,
-      pricedAt: nearBook?.at,
+      near: monthly ? current : undefined,
+      pricedAt: [nearBook?.at, farBook?.at].filter((at) => at !== undefined).sort()[0],
     });
   }
   return todos.sort(

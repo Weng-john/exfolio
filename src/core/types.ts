@@ -336,6 +336,8 @@ export interface Settings {
   id: 'default';
   baseCurrency: Currency;
   alerts: AlertSettings;
+  /** Possible rolls (`RollMatch.key`) the user said are not rolls. */
+  ignoredRolls?: string[];
 }
 
 export type StrategyStatus = 'active' | 'paused' | 'closed';

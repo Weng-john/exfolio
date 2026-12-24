@@ -179,3 +179,18 @@
   overflow: auto;
   tab-size: 14;
 }
+
+.si-reason {
+  display: block;
+  color: var(--muted);
+}
+
+.si-alike {
+  display: block;
+  margin-top: 4px;
+}
+
+/* Every question needs an answer, so none may hide below a scroll edge. */
+.si-table.si-questions {
+  max-height: none;
+}
