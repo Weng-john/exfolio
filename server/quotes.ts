@@ -74,6 +74,31 @@ async function binanceFutures(symbol: string): Promise<Partial<QuoteResult>> {
 // per product and session, and calls are made one at a time: the site
 // answers bursts with errors.
 const TAIFEX_TTL_MS = 90_000;
+const taipeiDay = (at: Date) => new Date(at.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
+const TAIFEX_REFUSED_MS = 10 * 60_000;
+let taifexRefusedAt = -Infinity;
+
+/**
+ * POST to the exchange's quote site. Since 2026-12-25 it may answer 403 with a
+ * check for humans. That is taken as a no: nothing more is asked for a while,
+ * and the caller falls back to the exchange's open data.
+ */
+async function taifexPost(path: string, body: unknown): Promise<TaifexRow[]> {
+  if (Date.now() - taifexRefusedAt < TAIFEX_REFUSED_MS) throw new Error('HTTP 403');
+  const res = await fetch(`https://mis.taifex.com.tw/futures/api/${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': 'Mozilla/5.0 (exfolio local quote proxy)',
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (res.status === 403) taifexRefusedAt = Date.now();
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json())?.RtData?.QuoteList ?? [];
+}
+
 const taifexLists = new Map<string, { at: number; list: TaifexRow[] }>();
 let taifexQueue: Promise<unknown> = Promise.resolve();
 
@@ -83,27 +108,17 @@ function taifexList(cid: string, marketType: string): Promise<TaifexRow[]> {
     const hit = taifexLists.get(key);
     if (hit && Date.now() - hit.at < TAIFEX_TTL_MS) return hit.list;
     try {
-      const res = await fetch('https://mis.taifex.com.tw/futures/api/getQuoteList', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': 'Mozilla/5.0 (exfolio local quote proxy)',
-        },
-        body: JSON.stringify({
-          MarketType: marketType,
-          SymbolType: 'F',
-          KindID: '1',
-          CID: cid,
-          ExpireMonth: '',
-          RowSize: '全部',
-          PageNo: '',
-          SortColumn: '',
-          AscDesc: 'A',
-        }),
-        signal: AbortSignal.timeout(8000),
+      const list = await taifexPost('getQuoteList', {
+        MarketType: marketType,
+        SymbolType: 'F',
+        KindID: '1',
+        CID: cid,
+        ExpireMonth: '',
+        RowSize: '全部',
+        PageNo: '',
+        SortColumn: '',
+        AscDesc: 'A',
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const list: TaifexRow[] = (await res.json())?.RtData?.QuoteList ?? [];
       taifexLists.set(key, { at: Date.now(), list });
       return list;
     } catch (err) {
@@ -222,23 +237,13 @@ function taifexContracts(product: string): Promise<ContractBooks> {
   if (hit && Date.now() - hit.at < TAIFEX_TTL_MS) return hit.books;
   const load = async () => {
     const now = new Date();
-    const today = new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
     const series = ROLL_SERIES.find((s) => s.product === product && s.source === 'taifex');
     if (!series) throw new Error('Unknown futures product');
-    const symbols = listedContracts(series, today).map((c) => c.quoteSymbol);
-    const res = await fetch('https://mis.taifex.com.tw/futures/api/getQuoteDetail', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'Mozilla/5.0 (exfolio local quote proxy)',
-      },
-      body: JSON.stringify({
-        SymbolID: symbols.flatMap((s) => [s, s.replace(/-F$/, '-M')]),
-      }),
-      signal: AbortSignal.timeout(8000),
+    const symbols = listedContracts(series, taipeiDay(now)).map((c) => c.quoteSymbol);
+    const rows = await taifexPost('getQuoteDetail', {
+      SymbolID: symbols.flatMap((s) => [s, s.replace(/-F$/, '-M')]),
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return pickContractBooks(symbols, (await res.json())?.RtData?.QuoteList ?? [], now);
+    return pickContractBooks(symbols, rows, now);
   };
   // Share the queue with the lists: the site answers bursts with errors.
   const books = taifexQueue.then(load, load);
@@ -248,7 +253,85 @@ function taifexContracts(product: string): Promise<ContractBooks> {
   return books;
 }
 
+/** One row of the exchange's open data: a contract in one session of a day. */
+export interface TaifexDailyRow {
+  Date: string;
+  Contract: string;
+  'ContractMonth(Week)': string;
+  TradingSession: string;
+  Last: string;
+  BestBid: string;
+  BestAsk: string;
+}
+
+/**
+ * The regular session's closing quote from the daily report. `symbol` is a
+ * product code (its nearest month) or a contract id. The after-hours rows of a
+ * date are the night before that day's session, so they are always older.
+ */
+export function pickDailyQuote(
+  symbol: string,
+  rows: TaifexDailyRow[],
+  today: string,
+): Partial<QuoteResult> | undefined {
+  const product = symbol.slice(0, 3);
+  const series = ROLL_SERIES.find((s) => s.product === product && s.source === 'taifex');
+  if (!series) return undefined;
+  const listed = listedContracts(series, today);
+  const contract = symbol.includes('-') ? listed.find((c) => c.quoteSymbol === symbol) : listed[0];
+  const row = rows.find(
+    (r) =>
+      r.Contract === series.symbol &&
+      r['ContractMonth(Week)'] === contract?.month.replace('-', '') &&
+      r.TradingSession === '一般',
+  );
+  if (!row || !/^\d{8}$/.test(row.Date)) return undefined;
+  // Empty fields are written as "-" or "NULL".
+  const positive = (text: string) => (Number(text) > 0 ? Number(text) : undefined);
+  const { Date: d } = row;
+  const close = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}T13:45:00+08:00`;
+  const at = new Date(close).toISOString();
+  const last = positive(row.Last);
+  const book = { bid: positive(row.BestBid), ask: positive(row.BestAsk), last };
+  return {
+    ...(last !== undefined && { price: last, asOf: at }),
+    currency: 'TWD',
+    status: 'delayed',
+    book: { ...book, session: 'day', at },
+  };
+}
+
+const DAILY_TTL_MS = 10 * 60_000;
+let daily: { at: number; rows: Promise<TaifexDailyRow[]> } | undefined;
+
+/** The daily report of every futures contract, which the exchange offers for reuse. */
+function taifexDaily(): Promise<TaifexDailyRow[]> {
+  if (daily && Date.now() - daily.at < DAILY_TTL_MS) return daily.rows;
+  const load = async () => {
+    const res = await fetch('https://openapi.taifex.com.tw/v1/DailyMarketReportFut', {
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as TaifexDailyRow[];
+  };
+  const rows = load();
+  daily = { at: Date.now(), rows };
+  rows.catch(() => (daily = undefined));
+  return rows;
+}
+
 async function taifex(symbol: string): Promise<Partial<QuoteResult>> {
+  try {
+    return await taifexLive(symbol);
+  } catch (err) {
+    const rows = await taifexDaily().catch(() => []);
+    const quote = pickDailyQuote(symbol, rows, taipeiDay(new Date()));
+    if (!quote) throw err;
+    return quote;
+  }
+}
+
+async function taifexLive(symbol: string): Promise<Partial<QuoteResult>> {
   const cid = symbol.slice(0, 3);
   if (symbol.includes('-') && ROLL_SERIES.some((s) => s.product === cid)) {
     const quote = (await taifexContracts(cid)).get(symbol);

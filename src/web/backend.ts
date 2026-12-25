@@ -113,7 +113,8 @@ function browserBackend(): Backend {
 /**
  * Public edition: members' data goes to the Apps Script backend; prices come
  * from the published snapshot and Binance, the same as for visitors, which
- * is faster than asking Apps Script and needs no session.
+ * is faster than asking Apps Script and needs no session. Only prices asked
+ * for as `live` come from Apps Script.
  */
 function publicBackend(): Backend {
   const remote = remoteBackend({ mode: 'remote', url: PUBLIC_GAS_URL });
@@ -121,7 +122,8 @@ function publicBackend(): Backend {
     label: '會員資料（Google 試算表）',
     remote: true,
     call(request) {
-      if (request.action === 'quotes' || request.action === 'history') {
+      const isLive = request.action === 'quotes' && request.live;
+      if ((request.action === 'quotes' && !isLive) || request.action === 'history') {
         return browserBackend().call(request);
       }
       return remote.call(request);

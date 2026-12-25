@@ -18,7 +18,7 @@ import {
   type AppData,
   type ContractBook,
 } from '@core/index';
-import { pickContractBooks } from '../server/quotes';
+import { pickContractBooks, pickDailyQuote } from '../server/quotes';
 import { fresh, setPrice, tx } from './helpers';
 
 const series = (id: string) => rollSeriesOf(id)!;
@@ -323,5 +323,44 @@ describe('pickContractBooks', () => {
     );
     expect(books.get('SRFI7-F')).toMatchObject({ book: { bid: 92.3, ask: undefined } });
     expect(books.get('SRFI7-F')!.price).toBeUndefined();
+  });
+});
+
+describe('pickDailyQuote', () => {
+  // Rows as the exchange's open data gave them on 2026-12-25.
+  const row = (month: string, session: string, last: string, bid: string, ask: string) => ({
+    Date: '20261224',
+    Contract: 'SRF',
+    'ContractMonth(Week)': month,
+    TradingSession: session,
+    Last: last,
+    BestBid: bid,
+    BestAsk: ask,
+  });
+  const rows = [
+    row('202701', '盤後', '89.1', '89', '89.1'),
+    row('202701', '一般', '89.75', '89.7', '89.75'),
+    row('202701/202702', '一般', '0.3', '0.25', '0.3'),
+    row('202709', '一般', '-', '89.85', '-'),
+  ];
+  const at = '2026-12-24T05:45:00.000Z';
+
+  it('reads the regular close, dated to that close', () => {
+    const quote = {
+      price: 89.75,
+      asOf: at,
+      book: { bid: 89.7, ask: 89.75, last: 89.75, session: 'day', at },
+    };
+    expect(pickDailyQuote('SRFA7-F', rows, '2026-12-25')).toMatchObject(quote);
+    // A product code means its nearest month.
+    expect(pickDailyQuote('SRF', rows, '2026-12-25')).toMatchObject(quote);
+  });
+
+  it('leaves out what the exchange left blank', () => {
+    const quote = pickDailyQuote('SRFI7-F', rows, '2026-12-25')!;
+    expect(quote.price).toBeUndefined();
+    expect(quote.book).toMatchObject({ bid: 89.85, ask: undefined, last: undefined });
+    expect(pickDailyQuote('SRFB7-F', rows, '2026-12-25')).toBeUndefined();
+    expect(pickDailyQuote('XYZ', rows, '2026-12-25')).toBeUndefined();
   });
 });

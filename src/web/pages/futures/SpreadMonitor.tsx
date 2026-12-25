@@ -40,6 +40,13 @@ interface Props {
   day: string;
 }
 
+const SOURCE_NOTE: Record<ContractQuotes['taifex'], string> = {
+  live: '期交所買賣價由後端每分鐘讀取一次，仍可能延遲，下單前請以券商報價為準。',
+  snapshot:
+    '期交所買賣價來自定時快照，可能是前一個交易日收盤時的價格，請看報價時間；適合看趨勢，不適合抓盤中時機。',
+  failed: '現在讀不到期交所的即時買賣價，顯示的是最後一次取得的價格，請看報價時間。',
+};
+
 /** What rolling to a later month costs now, for every series that rolls. */
 export function SpreadMonitor({ data, positions, quotes, day }: Props) {
   const [allMonths, setAllMonths] = useState(false);
@@ -144,7 +151,7 @@ export function SpreadMonitor({ data, positions, quotes, day }: Props) {
         </table>
       </div>
       <p className="muted futures-note">
-        期交所買賣價來自定時快照，常常隔數小時才更新，適合看趨勢，不適合抓盤中時機。未含手續費與期交稅；成交價差的兩筆成交可能不在同一時間。年化成本
+        {SOURCE_NOTE[quotes.taifex]}未含手續費與期交稅；成交價差的兩筆成交可能不在同一時間。年化成本
         = 轉倉成本 ÷ 近月價格 × 365 ÷ 兩個到期日相差天數，台股期貨另外會受除息影響。
       </p>
       <Accordion title="轉倉提醒條件">

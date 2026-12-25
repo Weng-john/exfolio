@@ -2,7 +2,8 @@ import { createHash, createHmac, pbkdf2Sync, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { TABLE_NAMES } from '@core/index';
+import { ROLL_SERIES, TABLE_NAMES } from '@core/index';
+import { pickContractBooks } from '../server/quotes';
 
 // Runs gas/Code.gs against in-memory stand-ins for the Apps Script
 // services. It checks the script's own logic; it cannot prove behaviour of
@@ -308,6 +309,13 @@ describe('GAS source', () => {
       .match(/'(\w+)'/g)!
       .map((s) => s.slice(1, -1));
     expect(listed).toEqual(TABLE_NAMES);
+  });
+
+  it('knows every TAIFEX product that rolls', () => {
+    const source = readFileSync('gas/Code.gs', 'utf8');
+    const listed = /var DATED_CONTRACT = \/\^\(([A-Z|]+)\)/.exec(source)![1].split('|');
+    const products = ROLL_SERIES.filter((s) => s.source === 'taifex').map((s) => s.product);
+    expect(listed.sort()).toEqual(products.sort());
   });
 
   it('no longer has the shared token gate and holds no secrets', () => {
@@ -1214,6 +1222,69 @@ describe('GAS backend', () => {
       expect(calls).toBe(3);
       ok({ action: 'quotes', session, items });
       expect(calls).toBe(4); // only the failed one is fetched again
+    });
+
+    describe('futures contract months', () => {
+      const row = (id: string, last: string, bid: string, ask: string, time: string) => ({
+        SymbolID: id,
+        CLastPrice: last,
+        CBestBidPrice: bid,
+        CBestAskPrice: ask,
+        CDate: '20261222',
+        CTime: time,
+      });
+      const day = [
+        row('TXFA7-F', '38952.00', '38942.00', '38951.00', '134459'),
+        row('TXFC7-F', '39023.00', '39203.00', '39220.00', '121933'),
+      ];
+      const night = [
+        row('TXFA7-M', '38537.00', '38532.00', '38534.00', '013000'),
+        row('TXFC7-M', '0.00', '38795.00', '0.00', ''),
+      ];
+      const symbols = ['TXFA7-F', 'TXFC7-F', 'TXFF7-F'];
+      const items = symbols.map((symbol) => ({ source: 'taifex', symbol }));
+      const serve = (reply: () => FetchReply) => {
+        const urls: string[] = [];
+        rt = makeRuntime((reqs) => {
+          urls.push(...reqs.map((r) => r.url));
+          return reqs.map(reply);
+        });
+        session = ok({ action: 'register', username: 'admin', passwordKey: key(1) }).session;
+        return urls;
+      };
+
+      // The rule exists twice, as Apps Script cannot import the Node module.
+      it.each([
+        ['day', day],
+        ['night', [...day, ...night]],
+      ])('gives the same %s-session books as the Node backend', (name, rows) => {
+        const text = JSON.stringify({ RtData: { QuoteList: rows } });
+        const urls = serve(() => ({ code: 200, text }));
+        const { quotes } = ok({ action: 'quotes', session, items });
+        const at = new Date(quotes[0].book.at);
+        const expected = pickContractBooks(symbols, rows, at);
+        for (const quote of quotes.slice(0, 2)) {
+          const { source: _, symbol, ...rest } = quote;
+          expect(rest).toEqual(JSON.parse(JSON.stringify(expected.get(symbol))));
+          expect(rest.book.session).toBe(name);
+        }
+        expect(quotes[2].error).toBe('No price in response');
+        // One request for all months, then the cache.
+        ok({ action: 'quotes', session, items });
+        expect(urls).toEqual(['https://mis.taifex.com.tw/futures/api/getQuoteDetail']);
+      });
+
+      it('leaves an exchange that refuses alone for half an hour', () => {
+        const urls = serve(() => ({ code: 520, text: '' }));
+        const ask = () => ok({ action: 'quotes', session, items }).quotes[0].error;
+        expect(ask()).toBe('HTTP 520');
+        rt.clock.now += 60_000;
+        expect(ask()).toBe('HTTP 520');
+        expect(urls).toHaveLength(1);
+        rt.clock.now += 1_800_000;
+        ask();
+        expect(urls).toHaveLength(2);
+      });
     });
 
     it('fetches history behind a session', () => {
