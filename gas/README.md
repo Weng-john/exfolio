@@ -75,7 +75,7 @@
 ## Google 登入
 
 1. 到 [Google Cloud Console](https://console.cloud.google.com/)，建立（或選一個）專案，進入「API 和服務 → 憑證」。
-2. 設定 OAuth 同意畫面（測試階段選「外部」並把測試使用者加進去即可）。
+2. 設定 OAuth 同意畫面（現在的選單是「Google Auth Platform」），目標對象選「外部」。測試使用者名單擋不住別人登入，見 [docs/DEPLOY_GAS.md](../docs/DEPLOY_GAS.md)。
 3. 「建立憑證 → OAuth 用戶端 ID」，應用程式類型選「網頁應用程式」。
 4. 「已授權的 JavaScript 來源」填網站的 origin，也就是不含路徑的網址（例如 GitHub Pages 的 `https://<帳號>.github.io`；本機開發加上 `http://localhost:5173`）。不需要填重新導向 URI。
 5. 複製產生的用戶端 ID，用管理員登入網站，在管理頁貼上「Google 用戶端 ID」並儲存。

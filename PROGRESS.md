@@ -15,6 +15,11 @@
 - 擁有者的要求：回覆用繁體中文，區分查證事實與推論，時效性資訊附來源；額度可能隨時用完，所以每完成一段就提交、推送並更新本段。
 - 雲端環境：沒有 `RESEARCH_PROJECT`／`RESEARCH_TASK`，也沒有 `private/` 規格書；Playwright 用預裝的 Chromium（`@playwright/test` 固定 1.63.0）。環境的網路允許清單已加入設計參考網站。
 
+## GAS 部署前的修正（2026-12-25）
+
+- 擁有者開始部署 GAS。部署前發現建置的頁面設了 `referrer: no-referrer`，Google 登入元件收不到網站來源就會拒絕（「The given origin is not allowed」）。有會員功能的建置改為 `strict-origin`（只送網站來源，不送頁面路徑）；沒有會員功能時維持 `no-referrer`。
+- `docs/DEPLOY_GAS.md` 的 Google 選單改成新名稱，並更正測試使用者名單的作用。
+
 ## 期交所報價改用官方每日資料、即時價差（2026-12-25）
 
 - **事故**：期交所行情網站開始要求人機驗證，正式網站從 2026-12-25 01:40 UTC 起沒有任何期交所報價。不繞過驗證；`server/quotes.ts` 被拒時改用官方開放資料 `openapi.taifex.com.tw`（每日收盤的買賣價），26 個報價都恢復。查證內容見 `docs/ROLLOVER_PLAN.md`。

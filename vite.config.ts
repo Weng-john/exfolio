@@ -69,7 +69,9 @@ function contentSecurityPolicy(): Plugin {
       },
       {
         tag: 'meta',
-        attrs: { name: 'referrer', content: 'no-referrer' },
+        // Google's sign-in refuses a page that does not say which site it is
+        // on. The origin alone is sent, never the page.
+        attrs: { name: 'referrer', content: members ? 'strict-origin' : 'no-referrer' },
         injectTo: 'head-prepend',
       },
     ],
