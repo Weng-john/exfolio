@@ -38,6 +38,22 @@ describe('edition', () => {
     expect(e.MEMBERS_ENABLED).toBe(false);
   });
 
+  it('tells Google which site is asking, but only when members can sign in', async () => {
+    type Tag = { attrs: Record<string, string> };
+    type Named = { name?: string; transformIndexHtml?: () => Tag[] };
+    const referrer = async (gasUrl: string) => {
+      vi.resetModules();
+      vi.stubEnv('VITE_EXFOLIO_EDITION', 'public');
+      vi.stubEnv('VITE_EXFOLIO_GAS_URL', gasUrl);
+      const { default: config } = await import('../vite.config');
+      const plugins = (config.plugins as Named[]).flat();
+      const tags = plugins.find((p) => p.name === 'exfolio-csp')!.transformIndexHtml!();
+      return tags.find((t) => t.attrs.name === 'referrer')!.attrs.content;
+    };
+    expect(await referrer(GOOD)).toBe('strict-origin');
+    expect(await referrer('')).toBe('no-referrer');
+  });
+
   it('asks Apps Script only for prices wanted live', async () => {
     await edition({ VITE_EXFOLIO_EDITION: 'public', VITE_EXFOLIO_GAS_URL: GOOD });
     const { connectBackend, setSession } = await import('../src/web/backend');
