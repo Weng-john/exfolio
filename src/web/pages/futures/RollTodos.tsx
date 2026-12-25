@@ -1,6 +1,7 @@
 import type { Account, RollReason, RollTodo } from '@core/index';
 import { Badge, Card, Empty } from '../../components/ui';
 import { fmtMoney, fmtNum, fmtPct, fmtShortTime } from '../../format';
+import { RollTicket } from './RollTicket';
 
 const REASON: Record<RollReason, { tone: 'bad' | 'warn' | 'info'; label: string }> = {
   expired: { tone: 'bad', label: '已到期' },
@@ -76,9 +77,12 @@ export function RollTodos({ todos, accounts, onPlan }: Props) {
                   )}
                 </div>
                 {target && reason !== 'undated' && (
-                  <button className="primary" onClick={() => onPlan(todo)}>
-                    {todo.targetInstrumentId ? '試算轉倉' : `建立 ${target.month} 並試算`}
-                  </button>
+                  <div className="roll-todo-actions">
+                    <RollTicket todo={todo} />
+                    <button className="primary" onClick={() => onPlan(todo)}>
+                      {todo.targetInstrumentId ? '試算轉倉' : `建立 ${target.month} 並試算`}
+                    </button>
+                  </div>
                 )}
               </li>
             );

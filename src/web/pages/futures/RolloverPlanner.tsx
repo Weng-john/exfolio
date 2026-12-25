@@ -11,6 +11,7 @@ import {
 import { Card, Field } from '../../components/ui';
 import { fmtMoney, fmtNum } from '../../format';
 import { upsertRow } from '../../store';
+import { RollTicket } from './RollTicket';
 import { instrumentLabel, optionalNumber } from './shared';
 
 interface Props {
@@ -190,7 +191,8 @@ export function RolloverPlanner({
           <p className="muted">確認後只會記錄你已在券商執行的兩筆成交；本網站不送出任何訂單。</p>
           <button className="primary" onClick={confirmRoll}>
             確認並記錄轉倉
-          </button>
+          </button>{' '}
+          {todo?.targetInstrumentId === plan.toInstrumentId && <RollTicket todo={todo} />}
         </div>
       )}
     </Card>

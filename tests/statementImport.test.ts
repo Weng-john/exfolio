@@ -20,6 +20,7 @@ import {
   suggestMapping,
   suggestQuantityUnit,
   type AppData,
+  type StatementBuildResult,
   type StatementMapping,
   type StatementOptions,
 } from '@core/index';
@@ -495,9 +496,21 @@ describe('Taiwan securities statement', () => {
 });
 
 describe('futures statement (tab separated)', () => {
+  const undatedMtx = (asked: StatementBuildResult) =>
+    base('kgi_fut', {
+      instrumentChoices: Object.fromEntries(asked.contractQuestions.map((q) => [q.key, 'fut_MTX'])),
+    });
+
   it('keeps contract quantities and builds long then short', () => {
     const data = fresh();
-    const { result, rows } = run(load('futures.tsv'), data, base('kgi_fut'));
+    // The file says only MTX, so nothing is booked until each row has a month.
+    const asked = run(load('futures.tsv'), data, base('kgi_fut')).result;
+    expect(asked.transactions).toEqual([]);
+    expect(asked.contractQuestions.map((q) => q.problem)).toEqual([
+      '看不出合約月份',
+      '看不出合約月份',
+    ]);
+    const { result, rows } = run(load('futures.tsv'), data, undatedMtx(asked));
     expect(rows[0]).toMatchObject({ quantity: 2, price: 22000, fee: 40, tax: 9 });
     expect(result.transactions.map((t) => [t.type, t.quantity, t.instrumentId])).toEqual([
       ['buy', 2, 'fut_MTX'],
@@ -513,7 +526,11 @@ describe('futures statement (tab separated)', () => {
   });
 
   it('does not scale futures by the lot option', () => {
-    const { result } = run(load('futures.tsv'), fresh(), base('kgi_fut', { quantityUnit: 'lot' }));
+    const asked = run(load('futures.tsv'), fresh(), base('kgi_fut')).result;
+    const { result } = run(load('futures.tsv'), fresh(), {
+      ...undatedMtx(asked),
+      quantityUnit: 'lot',
+    });
     expect(result.transactions[0].quantity).toBe(2);
   });
 });

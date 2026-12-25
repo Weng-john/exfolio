@@ -1,7 +1,16 @@
+import { readContract } from './contractText';
 import { estimateFees } from './fees';
 import { newId } from './ids';
 import { buildLedger } from './ledger';
 import { parseCsvRecords } from './csv';
+import {
+  contractInstrument,
+  contractOf,
+  instrumentOfMonth,
+  listedContracts,
+  rollSeriesOf,
+  type RollSeries,
+} from './rollSeries';
 import {
   isDerivative,
   type Account,
@@ -9,6 +18,7 @@ import {
   type ImportProfile,
   type Instrument,
   type InstrumentType,
+  type ISODate,
   type Transaction,
   type TxType,
 } from './types';
@@ -85,6 +95,7 @@ export type StatementField =
   | 'date'
   | 'symbol'
   | 'name'
+  | 'contractMonth'
   | 'side'
   | 'quantity'
   | 'price'
@@ -99,6 +110,7 @@ export const STATEMENT_FIELDS: Array<{ key: StatementField; label: string; hint?
   { key: 'date', label: '成交日期' },
   { key: 'symbol', label: '商品代號' },
   { key: 'name', label: '商品名稱' },
+  { key: 'contractMonth', label: '合約月份', hint: '期貨才需要；代號或名稱已含月份時可不填' },
   { key: 'side', label: '買賣別', hint: '沒有此欄時，由數量或金額的正負號推導' },
   { key: 'quantity', label: '數量' },
   { key: 'price', label: '成交價' },
@@ -197,6 +209,26 @@ const SYNONYMS: Record<StatementField, [string[], string[]]> = {
       'instrument name',
     ],
     ['description', '商品說明'],
+  ],
+  contractMonth: [
+    [
+      '合約月份',
+      '契約月份',
+      '交割月份',
+      '到期月份',
+      '商品月份',
+      '合約年月',
+      '契約年月',
+      '交割年月',
+      '到期年月',
+      '合约月份',
+      '交割月',
+      '契約月',
+      'contract month',
+      'delivery month',
+      'expiry',
+    ],
+    ['月份', '年月', '到期日', '到期月份週別'],
   ],
   side: [
     [
@@ -896,6 +928,8 @@ export interface ParsedRow {
   sideSource?: 'column' | 'quantity-sign' | 'amount-sign';
   symbol?: string;
   name?: string;
+  /** Futures contract month as written. */
+  contractMonth?: string;
   /** Always positive for trades. */
   quantity?: number;
   price?: number;
@@ -973,6 +1007,7 @@ export function parseStatementRows(
 
     row.symbol = cellOf(cells, 'symbol')?.normalize('NFKC').trim() || undefined;
     row.name = cellOf(cells, 'name') || undefined;
+    row.contractMonth = cellOf(cells, 'contractMonth') || undefined;
     row.orderId = cellOf(cells, 'orderId') || undefined;
     row.note = cellOf(cells, 'note') || undefined;
     row.currency = normalizeCurrency(cellOf(cells, 'currency'));
@@ -1204,6 +1239,19 @@ export function proposeInstrument(
 
 // ------------------------------------------------------------ build step
 
+/** What a row's symbol came to: an instrument, or what is needed to get one. */
+interface Resolved {
+  key: string;
+  inst?: Instrument;
+  match?: InstrumentMatch;
+  /** `inst` is new and approved, but not in the data yet. */
+  confirmedNew?: boolean;
+  /** A contract month without an instrument, for the user to confirm. */
+  draft?: Instrument;
+  /** Why the contract month has to be picked by the user. */
+  question?: string;
+}
+
 export interface RowOutcome {
   rowNumber: number;
   status: 'ok' | 'duplicate' | 'error' | 'needs_instrument' | 'needs_review';
@@ -1211,8 +1259,28 @@ export interface RowOutcome {
   transactionId?: string;
 }
 
+/** A futures trade whose contract month the statement does not settle. */
+export interface ContractQuestion {
+  /** Key for `instrumentChoices`: one per row, as a roll is two rows of one text. */
+  key: string;
+  rowNumber: number;
+  /** The contract as the statement writes it. */
+  text: string;
+  seriesName: string;
+  problem: string;
+  date: ISODate;
+  type: 'buy' | 'sell';
+  quantity?: number;
+  price?: number;
+  /** Values for `instrumentChoices`: an instrument id, or a month to create. */
+  options: Array<{ value: string; label: string }>;
+  chosen?: string;
+}
+
 export interface StatementBuildResult {
   transactions: Transaction[];
+  /** Futures trades the user has to pick a month for, answered ones included. */
+  contractQuestions: ContractQuestion[];
   /** Drafts for unmatched symbols. Rows for them are imported only once confirmed in `options`. */
   newInstruments: InstrumentProposal[];
   skipped: Array<{
@@ -1274,6 +1342,7 @@ export function buildStatementTransactions(
   const existingIds = new Set(data.transactions.map((t) => t.id));
   const result: StatementBuildResult = {
     transactions: [],
+    contractQuestions: [],
     newInstruments: [],
     skipped: [],
     errors: [],
@@ -1297,13 +1366,99 @@ export function buildStatementTransactions(
     string,
     { inst?: Instrument; match?: InstrumentMatch; confirmedNew?: boolean }
   >();
+  /** Months to create an instrument for, by instrument id. */
+  const newMonths = new Map<string, Instrument>();
+  const warnedUndated = new Set<string>();
+  /** Months the user picked for some row: the go-ahead to create their instruments. */
+  const approvedMonths = new Set(Object.values(choices).filter((v) => v.startsWith('month:')));
+  const monthValue = (series: RollSeries, month: string) => `month:${series.id}:${month}`;
 
   const fail = (row: ParsedRow, message: string) => {
     result.errors.push({ rowNumber: row.rowNumber, message });
     result.outcomes.push({ rowNumber: row.rowNumber, status: 'error', message });
   };
 
-  const resolve = (row: ParsedRow) => {
+  /** The instrument of a contract month: the user's own, or a draft of a new one. */
+  const monthInstrument = (series: RollSeries, month: string) => {
+    const contract = contractOf(series, month);
+    const existing = instrumentOfMonth(data.instruments, contract);
+    if (existing) return { inst: existing, isNew: false };
+    const draft = instrumentOfMonth([...newMonths.values()], contract);
+    if (draft) return { inst: draft, isNew: true };
+    const inst = contractInstrument(series, contract, data.instruments);
+    newMonths.set(inst.id, inst);
+    return { inst, isNew: true };
+  };
+
+  const resolveMonth = (series: RollSeries, month: string): Resolved => {
+    const { inst, isNew } = monthInstrument(series, month);
+    const key = `${series.symbol}-${month.replace('-', '')}`;
+    if (!isNew) return { key, inst };
+    const own = choices[key] ? known.find((i) => i.id === choices[key]) : undefined;
+    if (own) return { key, inst: own };
+    if (confirmed[key]) return { key, inst: confirmed[key], confirmedNew: true };
+    if (approvedMonths.has(monthValue(series, month))) return { key, inst, confirmedNew: true };
+    return { key, draft: inst };
+  };
+
+  /**
+   * Futures that roll are matched by contract month, never by product alone:
+   * booking a dated trade to an undated product would net a roll to nothing.
+   */
+  const resolveContract = (row: ParsedRow): Resolved | undefined => {
+    if ((row.type !== 'buy' && row.type !== 'sell') || !row.date) return undefined;
+    const match = matchInstrument(row.symbol, row.name, data.instruments, account.baseCurrency);
+    const exact = match && !match.needsReview ? match.instrument : undefined;
+    const isFutures = account.type === 'futures' || !!rollSeriesOf(exact?.seriesId);
+    const text = readContract({ ...row, date: row.date }, isFutures);
+    if (!text) return undefined;
+    const { series, month } = text;
+    // The user's own instrument of that month, even one outside the series. A
+    // bare product code is no month, also when the user's `TMF` has an expiry.
+    if (month && exact?.expiry?.startsWith(month)) return { key: exact.symbol, inst: exact };
+    if (month) {
+      return resolveMonth(series, month);
+    }
+
+    const label = [row.symbol, row.name, row.contractMonth].filter(Boolean).join(' ');
+    const key = `contract:${label}#${row.rowNumber}|${row.date}|${row.type}|${row.quantity}|${row.price}`;
+    const siblings = data.instruments.filter((i) => i.seriesId === series.id);
+    const listed = listedContracts(series, row.date);
+    const options = [
+      ...listed.map((c) => {
+        const own = instrumentOfMonth(data.instruments, c);
+        return {
+          value: own?.id ?? monthValue(series, c.month),
+          label: own ? `${c.month}（${own.symbol}）` : `${c.month}（新增這個月份）`,
+        };
+      }),
+      ...siblings
+        .filter((i) => !listed.some((c) => i.id === instrumentOfMonth(data.instruments, c)?.id))
+        .filter((i) => !i.expiry || i.expiry >= row.date!)
+        .map((i) => ({ value: i.id, label: `${i.symbol}（${i.expiry ?? '不分月份'}）` })),
+    ];
+    const chosen = options.some((o) => o.value === choices[key]) ? choices[key] : undefined;
+    result.contractQuestions.push({
+      key,
+      rowNumber: row.rowNumber,
+      text: label,
+      seriesName: series.name,
+      problem: text.problem!,
+      date: row.date,
+      type: row.type,
+      quantity: row.quantity,
+      price: row.price,
+      options,
+      chosen,
+    });
+    if (!chosen) return { key, question: `${series.name}：${text.problem}，請選擇月份` };
+    const own = data.instruments.find((i) => i.id === chosen);
+    return own ? { key, inst: own } : resolveMonth(series, chosen.slice(-'YYYY-MM'.length));
+  };
+
+  const resolve = (row: ParsedRow): Resolved => {
+    const contract = resolveContract(row);
+    if (contract) return contract;
     const key = symbolKey(row.symbol, row.name);
     const cached = matchCache.get(key);
     if (cached) return { key, ...cached };
@@ -1333,7 +1488,16 @@ export function buildStatementTransactions(
         fail(row, '缺少商品代號');
         continue;
       }
-      const { key, inst, match, confirmedNew } = resolve(row);
+      const { key, inst, match, confirmedNew, draft: contractDraft, question } = resolve(row);
+      if (question) {
+        result.skipped.push({ rowNumber: row.rowNumber, reason: 'unresolved', message: question });
+        result.outcomes.push({
+          rowNumber: row.rowNumber,
+          status: 'needs_instrument',
+          message: question,
+        });
+        continue;
+      }
       if (!inst) {
         if (match?.needsReview) {
           const msg = `代號「${row.symbol ?? ''}」僅以名稱比對到 ${match.instrument.symbol} ${match.instrument.name}，請確認`;
@@ -1352,15 +1516,13 @@ export function buildStatementTransactions(
         if (p) p.rows++;
         else {
           const taken = [...data.instruments, ...[...proposals.values()].map((x) => x.instrument)];
-          const draft = proposeInstrument(
-            row.symbol,
-            row.name,
-            account,
-            taken,
-            options.defaultCurrency,
-          );
-          const hints = ['類型為保守推測'];
-          if (draft.type === 'future') hints.push('期貨請確認契約乘數');
+          const draft =
+            contractDraft ??
+            proposeInstrument(row.symbol, row.name, account, taken, options.defaultCurrency);
+          const hints = contractDraft
+            ? [`依對帳單的合約月份建立，${contractDraft.expiry} 到期`]
+            : ['類型為保守推測'];
+          if (!contractDraft && draft.type === 'future') hints.push('期貨請確認契約乘數');
           if (match?.needsReview) hints.push(`名稱近似既有商品 ${match.instrument.symbol}`);
           proposals.set(key, {
             key,
@@ -1385,6 +1547,23 @@ export function buildStatementTransactions(
           });
         }
         proposals.get(key)!.rows++;
+      }
+
+      const undated = inst.expiry
+        ? data.instruments.find((i) => i.seriesId === inst.seriesId && !i.expiry)
+        : undefined;
+      if (
+        undated &&
+        rollSeriesOf(inst.seriesId) &&
+        !warnedUndated.has(undated.id) &&
+        data.transactions.some(
+          (t) => t.instrumentId === undated.id && t.accountId === options.accountId,
+        )
+      ) {
+        warnedUndated.add(undated.id);
+        result.warnings.push(
+          `這個帳戶已有記在「${undated.symbol}」（沒有月份）的交易，這次會記到各月份的商品，兩邊不會互相沖銷。如果是同一個部位，請先到 Futures 頁的「合約月份管理」填上 ${undated.symbol} 的到期日。`,
+        );
       }
 
       // Quantity (shares), unit conversion.
@@ -1514,6 +1693,19 @@ export function buildStatementTransactions(
       const occ = (occurrences.get(baseKey) ?? 0) + 1;
       occurrences.set(baseKey, occ);
       const id = statementTxId(idParts, occ);
+      // The same trade may be in the data under the product without a month,
+      // where imports put it before months were read.
+      const importedBefore = rollSeriesOf(inst.seriesId)
+        ? data.instruments.some((i) => {
+            if (i.id === inst.id || i.seriesId !== inst.seriesId) return false;
+            if (i.expiry && i.id !== inst.seriesId) return false;
+            const parts = idParts.map((part, n) => (n === 2 ? i.id : part));
+            const key = `${inst.id}>${parts.join('|')}`;
+            const seen = (occurrences.get(key) ?? 0) + 1;
+            occurrences.set(key, seen);
+            return existingIds.has(statementTxId(parts, seen));
+          })
+        : false;
       const note = ['對帳單匯入', row.orderId ? `編號 ${row.orderId}` : '', ...notes]
         .filter(Boolean)
         .join('；');
@@ -1532,9 +1724,11 @@ export function buildStatementTransactions(
       };
       if (fee) tx.fee = fee;
       if (tax) tx.tax = tax;
-      if (existingIds.has(id)) {
+      if (existingIds.has(id) || importedBefore) {
         result.duplicates++;
-        const msg = '已匯入過（相同內容的交易已存在）';
+        const msg = importedBefore
+          ? '已匯入過（記在沒有月份的商品）'
+          : '已匯入過（相同內容的交易已存在）';
         result.skipped.push({ rowNumber: row.rowNumber, reason: 'duplicate', message: msg });
         result.outcomes.push({
           rowNumber: row.rowNumber,

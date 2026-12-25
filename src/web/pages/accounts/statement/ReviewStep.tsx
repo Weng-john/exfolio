@@ -11,6 +11,7 @@ import {
 import { Badge } from '../../../components/ui';
 import { fmtNum } from '../../../format';
 import { TX_LABELS } from '../labels';
+import ContractQuestions from './ContractQuestions';
 
 type Status = RowOutcome['status'];
 
@@ -65,14 +66,19 @@ export default function ReviewStep(p: ReviewStepProps) {
     (r) => filter === 'all' || outcomes.get(r.rowNumber)?.status === filter,
   );
   const instSymbol = (id?: string) =>
-    p.data.instruments.find((i) => i.id === id)?.symbol ?? id ?? '';
+    p.data.instruments.find((i) => i.id === id)?.symbol ??
+    p.build.newInstruments.find((n) => n.instrument.id === id)?.instrument.symbol ??
+    id ??
+    '';
   const txByRow = new Map(
     p.build.outcomes.filter((o) => o.transactionId).map((o) => [o.rowNumber, o.transactionId!]),
   );
   const txById = new Map(p.build.transactions.map((t) => [t.id, t]));
   const choiceOnly = Object.keys(p.choices).filter(
-    (k) => !p.build.newInstruments.some((n) => n.key === k),
+    (k) => !k.startsWith('contract:') && !p.build.newInstruments.some((n) => n.key === k),
   );
+  // Months picked in the contract questions are confirmed there, not here.
+  const proposals = p.build.newInstruments.filter((n) => !n.confirmed || p.confirmed[n.key]);
 
   return (
     <div>
@@ -90,13 +96,15 @@ export default function ReviewStep(p: ReviewStepProps) {
         )}
       </div>
 
-      {(p.build.newInstruments.length > 0 || choiceOnly.length > 0) && (
+      <ContractQuestions questions={p.build.contractQuestions} onChoice={p.onChoice} />
+
+      {(proposals.length > 0 || choiceOnly.length > 0) && (
         <div className="si-block">
           <h3>商品確認</h3>
           <p className="si-note">
             下列代號在您的商品清單中找不到。系統不會自動建立商品：請確認（可修改）新增，或改對應到既有商品。未確認的代號，其交易列不會匯入。
           </p>
-          {p.build.newInstruments.map((n) => (
+          {proposals.map((n) => (
             <InstrumentCard key={n.key} n={n} {...p} />
           ))}
           {choiceOnly.map((k) => (
@@ -114,7 +122,7 @@ export default function ReviewStep(p: ReviewStepProps) {
 
       <div className="si-block">
         <h3>逐列檢視{shown.length > 300 ? '（僅顯示前 300 列）' : ''}</h3>
-        <div className="table-wrap si-table">
+        <div className="table-wrap si-table" role="region" aria-label="逐列檢視" tabIndex={0}>
           <table>
             <thead>
               <tr>
