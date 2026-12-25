@@ -71,7 +71,7 @@ npm run check:privacy -- --history # 每一筆提交裡的每一個檔案，以�
 
 - 本站自己的檔案，包含報價快照（`quotes.json`）與文字辨識引擎。
 - Binance 的公開價格，只在有啟用 Binance 報價的商品時；Binance 會看到查詢的交易對代號與使用者的 IP。
-- 有會員功能時：Google 登入元件（`accounts.google.com/gsi/`），以及 GAS 後端（CSP 只允許那一個 `/exec` 網址；回應經由 `script.googleusercontent.com`，這是所有 Apps Script 共用的主機，CSP 無法再收窄，所以理論上已在頁面執行的惡意程式可以把資料送到別人的 Apps Script）。只有按下「會員登入」才會載入 Google 的元件。
+- 有會員功能時：Google 登入元件（`accounts.google.com/gsi/`），以及 GAS 後端（存取會員資料，並查詢期交所各合約月份的買賣價；查的永遠是同一份完整清單，不透露持有哪些月份。CSP 只允許那一個 `/exec` 網址；回應經由 `script.googleusercontent.com`，這是所有 Apps Script 共用的主機，CSP 無法再收窄，所以理論上已在頁面執行的惡意程式可以把資料送到別人的 Apps Script）。只有按下「會員登入」才會載入 Google 的元件。
 - 對帳單截圖的辨識在瀏覽器內的 worker 執行，同樣受 CSP 限制，不從 CDN 載入任何東西。
 
 **同來源的限制**

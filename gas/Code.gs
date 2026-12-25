@@ -63,6 +63,10 @@ var FAILURE_WINDOW_SECONDS = 15 * 60;
 var MAX_AUDIT = 1000;
 var LOCK_WAIT_MS = 20000;
 var QUOTE_TTL_SECONDS = 20;
+// Contract months are asked for once a minute per open page; a source that
+// fails is left alone for a while, so that it does not use up the day's quota.
+var BOOKS_TTL_SECONDS = 50;
+var BOOKS_RETRY_SECONDS = 1800;
 var DEFAULT_MAX_MEMBERS = 200;
 var DEFAULT_MAX_PENDING = 30;
 
@@ -1072,6 +1076,94 @@ function parseQuote_(item, text) {
   return { price: price, asOf: new Date().toISOString(), status: 'realtime' };
 }
 
+/** Futures that roll (ROLL_SERIES in src/core/rollSeries.ts), by contract id. */
+var DATED_CONTRACT = /^(TXF|MXF|TMF|SRF)[A-L]\d-F$/;
+
+/** A row's last trade as { price, at }, or null. */
+function taifexTrade_(row, night) {
+  var price = Number(row && row.CLastPrice);
+  var d = String((row && row.CDate) || '');
+  if (!isFinite(price) || !(price > 0) || !/^\d{8}$/.test(d)) return null;
+  var t = ('000000' + String(row.CTime || '')).slice(-6);
+  var at = new Date(d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6) + 'T' +
+    t.slice(0, 2) + ':' + t.slice(2, 4) + ':' + t.slice(4, 6) + '+08:00').getTime();
+  // After-hours trades past midnight still carry the previous calendar date.
+  if (night && Number(t.slice(0, 2)) < 15) at += 86400000;
+  return { price: price, at: at };
+}
+
+/**
+ * Quotes with bid and ask for contract months of one product, nearest first.
+ * The same rule as pickContractBooks in server/quotes.ts: every month's book
+ * is from the session the nearest one traded in last. Returns { symbol: quote }.
+ */
+function contractBooks_(symbols, rows, now) {
+  var byId = {};
+  rows.forEach(function (row) { if (row.SymbolID) byId[row.SymbolID] = row; });
+  function rowOf(symbol, night) { return byId[night ? symbol.replace(/-F$/, '-M') : symbol]; }
+  function tradeOf(symbol, night) { return taifexTrade_(rowOf(symbol, night), night); }
+  function timeOf(trade) { return trade ? trade.at : 0; }
+  function positive(text) { return Number(text) > 0 ? Number(text) : undefined; }
+  var night = timeOf(tradeOf(symbols[0], true)) > timeOf(tradeOf(symbols[0], false));
+  var out = {};
+  symbols.forEach(function (symbol) {
+    var row = rowOf(symbol, night);
+    if (!row) return;
+    var regular = tradeOf(symbol, false);
+    var late = tradeOf(symbol, true);
+    var latest = timeOf(late) > timeOf(regular) ? late : regular;
+    var inSession = night ? late : regular;
+    var quote = {
+      currency: 'TWD',
+      status: 'delayed',
+      book: {
+        bid: positive(row.CBestBidPrice),
+        ask: positive(row.CBestAskPrice),
+        last: inSession ? inSession.price : undefined,
+        session: night ? 'night' : 'day',
+        at: now.toISOString()
+      }
+    };
+    if (latest) {
+      quote.price = latest.price;
+      quote.asOf = new Date(latest.at).toISOString();
+    }
+    out[symbol] = quote;
+  });
+  return out;
+}
+
+/** contractBooks_ from the exchange, one request for all months of a product. */
+function taifexContracts_(symbols) {
+  var cache = CacheService.getScriptCache();
+  var key = 'books:' + symbols.join(',');
+  var hit = cache.get(key);
+  if (hit) {
+    var saved = JSON.parse(hit);
+    if (saved.error) throw new Error(saved.error);
+    return saved;
+  }
+  try {
+    var ids = [];
+    symbols.forEach(function (s) { ids.push(s, s.replace(/-F$/, '-M')); });
+    var response = UrlFetchApp.fetch('https://mis.taifex.com.tw/futures/api/getQuoteDetail', {
+      method: 'post',
+      contentType: 'application/json',
+      muteHttpExceptions: true,
+      payload: JSON.stringify({ SymbolID: ids })
+    });
+    if (response.getResponseCode() !== 200) throw new Error('HTTP ' + response.getResponseCode());
+    var body = JSON.parse(response.getContentText());
+    var books = contractBooks_(symbols, (body && body.RtData && body.RtData.QuoteList) || [], new Date());
+    cache.put(key, JSON.stringify(books), BOOKS_TTL_SECONDS);
+    return books;
+  } catch (err) {
+    var message = String((err && err.message) || err);
+    cache.put(key, JSON.stringify({ error: message }), BOOKS_RETRY_SECONDS);
+    throw new Error(message);
+  }
+}
+
 /** TAIFEX quote: product code (nearest monthly contract) or full contract id. */
 function taifexQuote_(symbol) {
   var exact = symbol.indexOf('-') >= 0;
@@ -1096,15 +1188,8 @@ function taifexQuote_(symbol) {
     for (var i = 0; i < list.length; i++) {
       var q = list[i];
       if (exact ? String(q.SymbolID).replace(/-[FM]$/, '') !== contract : !monthly.test(q.SymbolID)) continue;
-      var price = Number(q.CLastPrice);
-      var d = String(q.CDate || '');
-      if (!(price > 0) || !/^\d{8}$/.test(d)) break;
-      var t = ('000000' + String(q.CTime || '')).slice(-6);
-      var at = new Date(d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6) + 'T' +
-        t.slice(0, 2) + ':' + t.slice(2, 4) + ':' + t.slice(4, 6) + '+08:00').getTime();
-      // After-hours trades past midnight still carry the previous calendar date.
-      if (marketType === '1' && Number(t.slice(0, 2)) < 15) at += 86400000;
-      if (!best || at > best.at) best = { price: price, at: at };
+      var trade = taifexTrade_(q, marketType === '1');
+      if (trade && (!best || trade.at > best.at)) best = trade;
       break;
     }
   });
@@ -1116,9 +1201,16 @@ function fetchQuotes_(items) {
   var cache = CacheService.getScriptCache();
   var results = [];
   var pending = [];
+  /** Requested contract months by product: { TXF: [{ result, symbol }] }. */
+  var contracts = {};
   items.slice(0, 200).forEach(function (item, index) {
     var result = { source: item.source, symbol: item.symbol };
     results.push(result);
+    if (item.source === 'taifex' && DATED_CONTRACT.test(item.symbol)) {
+      var product = item.symbol.slice(0, 3);
+      (contracts[product] = contracts[product] || []).push(result);
+      return;
+    }
     if (item.source === 'taifex') {
       var hit = cache.get('q:taifex:' + item.symbol);
       if (hit) {
@@ -1145,6 +1237,19 @@ function fetchQuotes_(items) {
       return;
     }
     pending.push({ index: index, item: item, url: url });
+  });
+  Object.keys(contracts).forEach(function (product) {
+    var wanted = contracts[product];
+    try {
+      var books = taifexContracts_(wanted.map(function (r) { return r.symbol; }));
+      wanted.forEach(function (result) {
+        var quote = books[result.symbol];
+        if (!quote) result.error = 'No price in response';
+        else Object.keys(quote).forEach(function (key) { result[key] = quote[key]; });
+      });
+    } catch (err) {
+      wanted.forEach(function (result) { result.error = String((err && err.message) || err); });
+    }
   });
   if (!pending.length) return results;
 

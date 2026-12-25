@@ -229,7 +229,8 @@ export type ApiRequest = { session?: string } & (
   /** `asUser`: an admin opening a consenting member's data, read-only. */
   | { action: 'load'; asUser?: string }
   | { action: 'save'; tables: Partial<AppData>; baseRevision?: number }
-  | { action: 'quotes'; items: QuoteRequestItem[] }
+  /** `live`: from the members' backend, in the edition that otherwise reads a snapshot. */
+  | { action: 'quotes'; items: QuoteRequestItem[]; live?: boolean }
   /** Daily closes from `from` (YYYY-MM-DD) to today. */
   | { action: 'history'; items: QuoteRequestItem[]; from: string }
 );
